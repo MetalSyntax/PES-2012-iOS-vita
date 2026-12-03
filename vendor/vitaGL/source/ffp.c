@@ -291,6 +291,7 @@ SceGxmVertexStream ffp_vertex_stream[FFP_VERTEX_ATTRIBS_NUM];
 SceGxmVertexStream *ffp_lighting_streams = NULL;
 
 void adjust_color_material_state() {
+	ffp_dirty_vert_attr |= (1 << FFP_ATTRIB_COLOR);
 	if (color_material_state) {
 		if (color_material_mode == GL_AMBIENT || color_material_mode == GL_AMBIENT_AND_DIFFUSE)
 			lighting_attr_ptr[FFP_AMBIENT_COEFF] = &current_vtx.clr.x;
@@ -804,8 +805,8 @@ uint8_t reload_ffp_shaders(SceGxmVertexAttribute *attrs, SceGxmVertexStream *str
 						ffp_vertex_attribute[ffp_vertex_num_params].regIndex = ffp_vertex_attribs[FFP_ATTRIB_COLOR];
 						ffp_vertex_stream[ffp_vertex_num_params].stride = ffp_vertex_stream_config[FFP_ATTRIB_COLOR].stride;
 						ffp_vertex_stream[ffp_vertex_num_params].indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
-						ffp_vertex_num_params++;
 					}
+					ffp_vertex_num_params++;
 				}
 			}
 
@@ -1010,6 +1011,7 @@ uint8_t reload_ffp_shaders(SceGxmVertexAttribute *attrs, SceGxmVertexStream *str
 		// Recalculating normal matrix if necessary (TODO: This should be recalculated only when MV changes)
 		if (mask.lights_num > 0) {
 			recalculate_normal_matrix();
+			flag_dirty_vert_unif(NORMAL_MATRIX_UNIF)
 		}
 
 		mvp_modified = GL_FALSE;
@@ -1196,69 +1198,57 @@ void _glDrawArrays_FixedFunctionIMPL(GLint first, GLsizei count) {
 #endif
 				id = i;
 			void *ptr;
-			if (ffp_vertex_attrib_vbo[id]) {
+			if (ffp_lighting_streams && FFP_ATTRIB_IS_LIGHT(id)) {
+				if (ffp_lighting_streams[FFP_ATTRIB_LIGHT_COEFF(id)].stride == 0) { // Color array not mapped to this material attribute
+					if (id == FFP_ATTRIB_NORMAL) {
+						vgl_fast_memcpy(materials, &current_vtx.nor.x, 3 * sizeof(float));
+					} else {
+						vgl_fast_memcpy(materials, lighting_attr_ptr[FFP_ATTRIB_LIGHT_COEFF(id)], 4 * sizeof(float));
+					}
+					ptr = materials;
+					materials += 4;
+				} else { // Color array mapped to this attribute
+					int real_id = (id != FFP_ATTRIB_NORMAL) ? FFP_ATTRIB_COLOR : FFP_ATTRIB_NORMAL;
+					if (ffp_vertex_attrib_vbo[real_id]) {
+						vbo *gpu_buf = (vbo *)ffp_vertex_attrib_vbo[real_id];
+						gpu_buf->last_frame = vgl_framecount;
+						ptr = (uint8_t *)gpu_buf->ptr + ffp_vertex_attrib_offsets[real_id] + first * ffp_vertex_stream_config[real_id].stride;
+					} else {
+#ifdef DRAW_SPEEDHACK
+						ptr = (void *)ffp_vertex_attrib_offsets[real_id] + first * ffp_vertex_stream_config[real_id].stride;
+#else
+						uint32_t size = count * ffp_vertex_stream_config[real_id].stride;
+#ifdef SAFER_DRAW_SPEEDHACK
+						if (size > SAFE_DRAW_SIZE_THRESHOLD) {
+							ptr = (void *)ffp_vertex_attrib_offsets[real_id] + first * ffp_vertex_stream_config[real_id].stride;
+						} else
+#endif
+						{
+							ptr = gpu_alloc_mapped_temp(size);
+							vgl_fast_memcpy(ptr, (void *)ffp_vertex_attrib_offsets[real_id] + first * ffp_vertex_stream_config[real_id].stride, size);
+						}
+#endif
+					}
+				}
+			} else if (ffp_vertex_attrib_vbo[id]) {
 				vbo *gpu_buf = (vbo *)ffp_vertex_attrib_vbo[id];
 				gpu_buf->last_frame = vgl_framecount;
 				ptr = (uint8_t *)gpu_buf->ptr + ffp_vertex_attrib_offsets[id] + first * ffp_vertex_stream_config[id].stride;
 			} else {
-				if (ffp_lighting_streams && FFP_ATTRIB_IS_LIGHT(id)) {
-					if (ffp_lighting_streams[FFP_ATTRIB_LIGHT_COEFF(id)].stride == 0) { // Color array not mapped to this material attribute
-						if (id == FFP_ATTRIB_NORMAL) {
-							vgl_fast_memcpy(materials, &current_vtx.nor.x, 3 * sizeof(float));
-						} else {
- 							vgl_fast_memcpy(materials, lighting_attr_ptr[FFP_ATTRIB_LIGHT_COEFF(id)], 4 * sizeof(float));
-						}
-						ptr = materials;
-						materials += 4;
-					} else { // Color array mapped to this attribute (FIXME: This could be optimized by re-using color temp mem)
 #ifdef DRAW_SPEEDHACK
-						if (id != FFP_ATTRIB_NORMAL) {
-							ptr = (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_COLOR] + first * ffp_vertex_stream_config[FFP_ATTRIB_COLOR].stride;
-						} else {
-							ptr = (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_NORMAL] + first * ffp_vertex_stream_config[FFP_ATTRIB_NORMAL].stride;
-						}
+				ptr = (void *)ffp_vertex_attrib_offsets[id] + first * ffp_vertex_stream_config[id].stride;
 #else
-						if (id != FFP_ATTRIB_NORMAL) {
-							uint32_t size = count * ffp_vertex_stream_config[FFP_ATTRIB_COLOR].stride;
+				uint32_t size = count * ffp_vertex_stream_config[id].stride;
 #ifdef SAFER_DRAW_SPEEDHACK
-							if (size > SAFE_DRAW_SIZE_THRESHOLD) {
-								ptr = (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_COLOR] + first * ffp_vertex_stream_config[FFP_ATTRIB_COLOR].stride;
-							} else
-#endif
-							{
-								ptr = gpu_alloc_mapped_temp(size);
-								vgl_fast_memcpy(ptr, (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_COLOR] + first * ffp_vertex_stream_config[FFP_ATTRIB_COLOR].stride, size);
-							}
-						} else {
-							uint32_t size = count * ffp_vertex_stream_config[FFP_ATTRIB_NORMAL].stride;
-#ifdef SAFER_DRAW_SPEEDHACK
-							if (size > SAFE_DRAW_SIZE_THRESHOLD) {
-								ptr = (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_NORMAL] + first * ffp_vertex_stream_config[FFP_ATTRIB_NORMAL].stride;
-							} else
-#endif
-							{
-								ptr = gpu_alloc_mapped_temp(size);
-								vgl_fast_memcpy(ptr, (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_NORMAL] + first * ffp_vertex_stream_config[FFP_ATTRIB_NORMAL].stride, size);
-							}
-						}
-#endif
-					}
-				} else {
-#ifdef DRAW_SPEEDHACK
+				if (size > SAFE_DRAW_SIZE_THRESHOLD) {
 					ptr = (void *)ffp_vertex_attrib_offsets[id] + first * ffp_vertex_stream_config[id].stride;
-#else
-					uint32_t size = count * ffp_vertex_stream_config[id].stride;
-#ifdef SAFER_DRAW_SPEEDHACK
-					if (size > SAFE_DRAW_SIZE_THRESHOLD) {
-						ptr = (void *)ffp_vertex_attrib_offsets[id] + first * ffp_vertex_stream_config[id].stride;
-					} else
+				} else
 #endif
-					{
-						ptr = gpu_alloc_mapped_temp(size);
-						vgl_fast_memcpy(ptr, (void *)ffp_vertex_attrib_offsets[id] + first * ffp_vertex_stream_config[id].stride, size);
-					}
-#endif
+				{
+					ptr = gpu_alloc_mapped_temp(size);
+					vgl_fast_memcpy(ptr, (void *)ffp_vertex_attrib_offsets[id] + first * ffp_vertex_stream_config[id].stride, size);
 				}
+#endif
 			}
 			sceGxmSetVertexStream(gxm_context, j++, ptr);
 		}
@@ -1332,76 +1322,61 @@ void _glMultiDrawArrays_FixedFunctionIMPL(SceGxmPrimitiveType gxm_p, uint16_t *i
 			{
 				id = i;
 			}
-			if (ffp_vertex_attrib_vbo[id]) {
+			if (ffp_lighting_streams && FFP_ATTRIB_IS_LIGHT(id)) {
+				if (ffp_lighting_streams[FFP_ATTRIB_LIGHT_COEFF(id)].stride == 0) { // Color array not mapped to this material attribute
+					if (id != FFP_ATTRIB_NORMAL) {
+						vgl_fast_memcpy(materials, lighting_attr_ptr[FFP_ATTRIB_LIGHT_COEFF(id)], 4 * sizeof(float));
+					} else {
+						vgl_fast_memcpy(materials, &current_vtx.nor.x, 3 * sizeof(float));
+					}
+					ptrs[j] = materials;
+					strides[j] = 0;
+					materials += 4;
+				} else { // Color array mapped to this attribute
+					int real_id = (id != FFP_ATTRIB_NORMAL) ? FFP_ATTRIB_COLOR : FFP_ATTRIB_NORMAL;
+					strides[j] = ffp_vertex_stream_config[real_id].stride;
+					if (ffp_vertex_attrib_vbo[real_id]) {
+						vbo *gpu_buf = (vbo *)ffp_vertex_attrib_vbo[real_id];
+						gpu_buf->last_frame = vgl_framecount;
+						ptrs[j] = (uint8_t *)gpu_buf->ptr + ffp_vertex_attrib_offsets[real_id] + lowest * strides[j];
+					} else {
+#ifdef DRAW_SPEEDHACK
+						ptrs[j] = (void *)ffp_vertex_attrib_offsets[real_id] + lowest * strides[j];
+#else
+						uint32_t size = (highest - lowest) * strides[j];
+#ifdef SAFER_DRAW_SPEEDHACK
+						if (size > SAFE_DRAW_SIZE_THRESHOLD) {
+							ptrs[j] = (void *)ffp_vertex_attrib_offsets[real_id] + lowest * strides[j];
+						} else
+#endif
+						{
+							ptrs[j] = gpu_alloc_mapped_temp(size);
+							vgl_fast_memcpy(ptrs[j], (void *)ffp_vertex_attrib_offsets[real_id] + lowest * strides[j], size);
+						}
+#endif
+					}
+				}
+			} else if (ffp_vertex_attrib_vbo[id]) {
 				vbo *gpu_buf = (vbo *)ffp_vertex_attrib_vbo[id];
 				gpu_buf->last_frame = vgl_framecount;
-				ptrs[j] = (uint8_t *)gpu_buf->ptr + ffp_vertex_attrib_offsets[i] + lowest * ffp_vertex_stream_config[id].stride;
+				ptrs[j] = (uint8_t *)gpu_buf->ptr + ffp_vertex_attrib_offsets[id] + lowest * ffp_vertex_stream_config[id].stride;
 				strides[j] = ffp_vertex_stream_config[id].stride;
 			} else {
-				if (ffp_lighting_streams && FFP_ATTRIB_IS_LIGHT(id)) {
-					if (ffp_lighting_streams[FFP_ATTRIB_LIGHT_COEFF(id)].stride == 0) { // Color array not mapped to this material attribute
-						if (id != FFP_ATTRIB_NORMAL) {
-							vgl_fast_memcpy(materials, lighting_attr_ptr[FFP_ATTRIB_LIGHT_COEFF(id)], 4 * sizeof(float));
-						} else {
-							vgl_fast_memcpy(materials, &current_vtx.nor.x, 3 * sizeof(float));
-						}
-						ptrs[j] = materials;
-						strides[j] = 0;
-						materials += 4;
-					} else { // Color array mapped to this attribute (FIXME: This could be optimized by re-using color temp mem)
+				strides[j] = ffp_vertex_stream_config[id].stride;
 #ifdef DRAW_SPEEDHACK
-						if (id != FFP_ATTRIB_NORMAL) {
-							ptrs[j] = (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_COLOR] + lowest * ffp_vertex_stream_config[FFP_ATTRIB_COLOR].stride;
-							strides[j] = ffp_vertex_stream_config[FFP_ATTRIB_COLOR].stride;
-						} else {
-							ptrs[j] = (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_NORMAL] + lowest * ffp_vertex_stream_config[FFP_ATTRIB_NORMAL].stride;
-							strides[j] = ffp_vertex_stream_config[FFP_ATTRIB_NORMAL].stride;
-						}
+				ptrs[j] = (void *)ffp_vertex_attrib_offsets[id] + lowest * ffp_vertex_stream_config[id].stride;
 #else
-						if (id != FFP_ATTRIB_NORMAL) {
-							uint32_t size = (highest - lowest) * ffp_vertex_stream_config[FFP_ATTRIB_COLOR].stride;
+				uint32_t size = (highest - lowest) * ffp_vertex_stream_config[id].stride;
 #ifdef SAFER_DRAW_SPEEDHACK
-							if (size > SAFE_DRAW_SIZE_THRESHOLD) {
-								ptrs[j] = (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_COLOR] + lowest * ffp_vertex_stream_config[FFP_ATTRIB_COLOR].stride;
-							} else
-#endif
-							{
-								ptrs[j] = gpu_alloc_mapped_temp(size);
-								vgl_fast_memcpy(ptrs[j], (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_COLOR] + lowest * ffp_vertex_stream_config[FFP_ATTRIB_COLOR].stride, size);
-							}
-							strides[j] = ffp_vertex_stream_config[FFP_ATTRIB_COLOR].stride;
-						} else {
-							uint32_t size = (highest - lowest) * ffp_vertex_stream_config[FFP_ATTRIB_NORMAL].stride;
-#ifdef SAFER_DRAW_SPEEDHACK
-							if (size > SAFE_DRAW_SIZE_THRESHOLD) {
-								ptrs[j] = (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_NORMAL] + lowest * ffp_vertex_stream_config[FFP_ATTRIB_NORMAL].stride;
-							} else
-#endif
-							{
-								ptrs[j] = gpu_alloc_mapped_temp(size);
-								vgl_fast_memcpy(ptrs[j], (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_NORMAL] + lowest * ffp_vertex_stream_config[FFP_ATTRIB_NORMAL].stride, size);
-							}
-							strides[j] = ffp_vertex_stream_config[FFP_ATTRIB_NORMAL].stride;
-						}
-#endif
-					}
-				} else {
-					strides[j] = ffp_vertex_stream_config[id].stride;
-#ifdef DRAW_SPEEDHACK
+				if (size > SAFE_DRAW_SIZE_THRESHOLD) {
 					ptrs[j] = (void *)ffp_vertex_attrib_offsets[id] + lowest * ffp_vertex_stream_config[id].stride;
-#else
-					uint32_t size = (highest - lowest) * ffp_vertex_stream_config[id].stride;
-#ifdef SAFER_DRAW_SPEEDHACK
-					if (size > SAFE_DRAW_SIZE_THRESHOLD) {
-						ptrs[j] = (void *)ffp_vertex_attrib_offsets[id] + lowest * ffp_vertex_stream_config[id].stride;
-					} else
+				} else
 #endif
-					{
-						ptrs[j] = gpu_alloc_mapped_temp(size);
-						vgl_fast_memcpy(ptrs[j], (void *)ffp_vertex_attrib_offsets[id] + lowest * ffp_vertex_stream_config[id].stride, size);
-					}
-#endif
+				{
+					ptrs[j] = gpu_alloc_mapped_temp(size);
+					vgl_fast_memcpy(ptrs[j], (void *)ffp_vertex_attrib_offsets[id] + lowest * ffp_vertex_stream_config[id].stride, size);
 				}
+#endif
 			}
 			j++;
 		}
@@ -1519,69 +1494,57 @@ void _glDrawElements_FixedFunctionIMPL(uint16_t *idx_buf, GLsizei count, uint32_
 	for (int i = 0; i < attr_num; i++) {
 		void *ptr;
 		int attr_idx = attr_idxs[i];
-		if (ffp_vertex_attrib_vbo[attr_idx]) {
+		if (ffp_lighting_streams && FFP_ATTRIB_IS_LIGHT(attr_idx)) {
+			if (ffp_lighting_streams[FFP_ATTRIB_LIGHT_COEFF(attr_idx)].stride == 0) { // Color array not mapped to this material attribute
+				if (attr_idx != FFP_ATTRIB_NORMAL) {
+					vgl_fast_memcpy(materials, lighting_attr_ptr[FFP_ATTRIB_LIGHT_COEFF(attr_idx)], 4 * sizeof(float));
+				} else {
+					vgl_fast_memcpy(materials, &current_vtx.nor.x, 3 * sizeof(float));
+				}
+				ptr = materials;
+				materials += 4;
+			} else { // Color array mapped to this attribute
+				int real_idx = (attr_idx != FFP_ATTRIB_NORMAL) ? FFP_ATTRIB_COLOR : FFP_ATTRIB_NORMAL;
+				if (ffp_vertex_attrib_vbo[real_idx]) {
+					vbo *gpu_buf = (vbo *)ffp_vertex_attrib_vbo[real_idx];
+					gpu_buf->last_frame = vgl_framecount;
+					ptr = (uint8_t *)gpu_buf->ptr + ffp_vertex_attrib_offsets[real_idx];
+				} else {
+#ifdef DRAW_SPEEDHACK
+					ptr = (void *)ffp_vertex_attrib_offsets[real_idx];
+#else
+					uint32_t size = top_idx * ffp_vertex_stream_config[real_idx].stride;
+#ifdef SAFER_DRAW_SPEEDHACK
+					if (size > SAFE_DRAW_SIZE_THRESHOLD) {
+						ptr = (void *)ffp_vertex_attrib_offsets[real_idx];
+					} else
+#endif
+					{
+						ptr = gpu_alloc_mapped_temp(size);
+						vgl_fast_memcpy(ptr, (void *)ffp_vertex_attrib_offsets[real_idx], size);
+					}
+#endif
+				}
+			}
+		} else if (ffp_vertex_attrib_vbo[attr_idx]) {
 			vbo *gpu_buf = (vbo *)ffp_vertex_attrib_vbo[attr_idx];
 			gpu_buf->last_frame = vgl_framecount;
 			ptr = (uint8_t *)gpu_buf->ptr + ffp_vertex_attrib_offsets[attr_idx];
 		} else {
-			if (ffp_lighting_streams && FFP_ATTRIB_IS_LIGHT(attr_idx)) {
-				if (ffp_lighting_streams[FFP_ATTRIB_LIGHT_COEFF(attr_idx)].stride == 0) { // Color array not mapped to this material attribute
-					if (attr_idx != FFP_ATTRIB_NORMAL) {
-						vgl_fast_memcpy(materials, lighting_attr_ptr[FFP_ATTRIB_LIGHT_COEFF(attr_idx)], 4 * sizeof(float));
-					} else {
-						vgl_fast_memcpy(materials, &current_vtx.nor.x, 3 * sizeof(float));
-					}
-					ptr = materials;
-					materials += 4;
-				} else { // Color array mapped to this attribute (FIXME: This could be optimized by re-using color temp mem)
 #ifdef DRAW_SPEEDHACK
-					if (attr_idx != FFP_ATTRIB_NORMAL) {
-						ptr = (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_COLOR];
-					} else {
-						ptr = (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_NORMAL];
-					}
+			ptr = (void *)ffp_vertex_attrib_offsets[attr_idx];
 #else
-					if (attr_idx != FFP_ATTRIB_NORMAL) {
-						uint32_t size = top_idx * ffp_vertex_stream_config[FFP_ATTRIB_COLOR].stride;
+			uint32_t size = top_idx * ffp_vertex_stream_config[attr_idx].stride;
 #ifdef SAFER_DRAW_SPEEDHACK
-						if (size > SAFE_DRAW_SIZE_THRESHOLD) {
-							ptr = (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_COLOR];
-						} else
-#endif
-						{
-							ptr = gpu_alloc_mapped_temp(size);
-							vgl_fast_memcpy(ptr, (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_COLOR], size);
-						}
-					} else {
-						uint32_t size = top_idx * ffp_vertex_stream_config[FFP_ATTRIB_NORMAL].stride;
-#ifdef SAFER_DRAW_SPEEDHACK
-						if (size > SAFE_DRAW_SIZE_THRESHOLD) {
-							ptr = (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_NORMAL];
-						} else
-#endif
-						{
-							ptr = gpu_alloc_mapped_temp(size);
-							vgl_fast_memcpy(ptr, (void *)ffp_vertex_attrib_offsets[FFP_ATTRIB_NORMAL], size);
-						}
-					}
-#endif
-				}
-			} else {
-#ifdef DRAW_SPEEDHACK
+			if (size > SAFE_DRAW_SIZE_THRESHOLD) {
 				ptr = (void *)ffp_vertex_attrib_offsets[attr_idx];
-#else
-				uint32_t size = top_idx * ffp_vertex_stream_config[attr_idx].stride;
-#ifdef SAFER_DRAW_SPEEDHACK
-				if (size > SAFE_DRAW_SIZE_THRESHOLD) {
-					ptr = (void *)ffp_vertex_attrib_offsets[attr_idx];
-				} else
+			} else
 #endif
-				{
-					ptr = gpu_alloc_mapped_temp(size);
-					vgl_fast_memcpy(ptr, (void *)ffp_vertex_attrib_offsets[attr_idx], size);
-				}
-#endif
+			{
+				ptr = gpu_alloc_mapped_temp(size);
+				vgl_fast_memcpy(ptr, (void *)ffp_vertex_attrib_offsets[attr_idx], size);
 			}
+#endif
 		}
 		sceGxmSetVertexStream(gxm_context, i, ptr);
 	}

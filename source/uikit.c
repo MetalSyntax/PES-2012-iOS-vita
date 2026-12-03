@@ -207,6 +207,8 @@ static void v_sizeThatFits(CGSize *ret, id self, SEL _c, CGSize s) { *ret = VX(s
 
 // UIResponder: una vista que no implementa touches* los pasa a su superview (PES 2012: GLView -> TopView)
 static void v_touch_fwd(id self, SEL _c, id set, id ev) {
+    if (!self)
+        return;
     if (*_c == 't' && _c[7] == 'B') // solo touchesBegan: diagnóstico #094
         l_info("%s %s -> superview %s", class_getName(object_getClass(self)), _c,
                VX(self)->superview ? class_getName(object_getClass(VX(self)->superview)) : "(nil)");
@@ -535,12 +537,14 @@ void ui_touch_event(int finger, int phase, float x, float y) {
         l_info("toque %d en (%.0f, %.0f) -> %s", finger, x, y, view ? class_getName(object_getClass(view)) : "(ninguna vista)");
         if (!view)
             return;
-        if (t)
+        if (t) {
+            objc_release(t->view);
             objc_release(t);
+        }
         t = live[finger] = objc_alloc(c_UITouch);
         t->prev = (CGPoint){x, y};
         t->taps = 1;
-        t->view = view;
+        t->view = objc_retain(view);
     } else if (!t) {
         return;
     } else {
@@ -558,6 +562,8 @@ void ui_touch_event(int finger, int phase, float x, float y) {
     static const char *sels[] = {"touchesBegan:withEvent:", "touchesMoved:withEvent:", "", "touchesEnded:withEvent:"};
     MSG2(t->view, sels[phase], set, ev);
     if (phase == 3) {
+        objc_release(t->view);
+        t->view = NULL;
         objc_release(t);
         live[finger] = NULL;
     }

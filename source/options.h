@@ -13,3 +13,10 @@ void options_open(void);              // input.c: SELECT+START
 int options_pending(void);
 int options_active(void);             // menú abierto (el watchdog de uikit.c no cuenta ese tiempo)
 void options_run(void (*draw_game)(void)); // gles_present: bucle modal con el juego en pausa detrás
+
+extern int opt_show_fps;    // contador arriba a la izquierda
+extern int opt_fps_cap;     // 0 = sin límite, 30 = máximo 30 fps
+void options_frame(void);   // gles_present, justo antes del swap: contador y límite de FPS
+
+extern int opt_hide_controls; // 1 = ocultar stick y botones virtuales en pantalla (opacidad 0%)
+void options_toggle_hide_controls(void); // input.c: L+R

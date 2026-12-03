@@ -54,7 +54,7 @@ void point_light(short i, float3 normal, float3 position, float4 inout Ambient, 
 	Diffuse += Blights_diffuses[i] * nDotVP * attenuation;
 	if (nDotVP != 0.0f) {
 		float nDotHV = max(0.0f, dot(normal, normalize(VP + float3(0.0f, 0.0f, 1.0f))));
-		Specular += Clights_speculars[i] * pow(nDotHV, Gshininess) * attenuation;
+		Specular += Clights_speculars[i] * (nDotHV > 0.0f ? pow(nDotHV, Gshininess) : (Gshininess == 0.0f ? 1.0f : 0.0f)) * attenuation;
 	}
 }
 
@@ -65,7 +65,7 @@ void directional_light(short i, float3 normal, float3 position, float4 inout Amb
 	Diffuse += Blights_diffuses[i] * nDotVP;
 	if (nDotVP != 0.0f) {
 		float nDotHV = max(0.0f, dot(normal, normalize(Dlights_positions[i].xyz - position)));
-		Specular += Clights_speculars[i] * pow(nDotHV, Gshininess);
+		Specular += Clights_speculars[i] * (nDotHV > 0.0f ? pow(nDotHV, Gshininess) : (Gshininess == 0.0f ? 1.0f : 0.0f));
 	}
 }
 

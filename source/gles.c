@@ -797,6 +797,7 @@ static void g_glDeleteFramebuffersOES(GLsizei n, const GLuint *ids) {
         }
 }
 static void g_glNoop(void) {}
+static void g_glMultiTexCoord4f(GLenum target, GLfloat s, GLfloat t, GLfloat r, GLfloat q) { glMultiTexCoord2f(target, s, t); }
 static GLboolean g_glIsFramebufferOES(GLuint fb) { return fb && fb < next_fb; }
 
 // ---------------------------------------------------------------- init / present
@@ -934,11 +935,13 @@ void gles_present(void) {
                                   GL_LIGHTING, GL_TEXTURE_2D};
     enum { NCAPS = sizeof(caps) / sizeof(caps[0]) };
     GLboolean on[NCAPS], tca, va, ca, na;
-    GLint tex, mode, active, vp[4];
-    for (int i = 0; i < NCAPS; i++)
-        on[i] = glIsEnabled(caps[i]);
+    GLint tex, mode, active, env_mode, vp[4];
+    // GL_TEXTURE_2D y el modo de env son por unidad: todo se lee y restaura en la unidad 0
     glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
     glActiveTexture(GL_TEXTURE0);
+    for (int i = 0; i < NCAPS; i++)
+        on[i] = glIsEnabled(caps[i]);
+    glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &env_mode);
     glClientActiveTexture(GL_TEXTURE0);
     tca = glIsEnabled(GL_TEXTURE_COORD_ARRAY);
     va = glIsEnabled(GL_VERTEX_ARRAY);
@@ -977,6 +980,7 @@ void gles_present(void) {
     draw_screen();
     if (options_pending())
         options_run(draw_screen);
+    options_frame(); // contador/límite de FPS (options.c)
     vglSwapBuffers(ime_active());
 
     glPopMatrix();
@@ -1053,6 +1057,7 @@ const import_entry gles_imports[] = {
     F(glGetRenderbufferParameterivOES, g_glGetRenderbufferParameterivOES),
     F(glGetFramebufferAttachmentParameterivOES, g_glGetFramebufferAttachmentParameterivOES),
     F(glIsFramebufferOES, g_glIsFramebufferOES), F(glPointParameterf, g_glNoop), F(glPointParameterfv, g_glNoop),
+    F(glMultiTexCoord4f, g_glMultiTexCoord4f), F(glLogicOp, g_glNoop),
     D(glClipPlanef), D(glClipPlanex), D(glVertexAttribPointer), D(glEnableVertexAttribArray),
     D(glDisableVertexAttribArray), D(glVertexAttrib4f), D(glDeleteProgram), D(glGenerateMipmap),
     F(glBlendEquationOES, glBlendEquation), F(glBlendFuncSeparateOES, glBlendFuncSeparate), F(glGenerateMipmapOES, glGenerateMipmap),

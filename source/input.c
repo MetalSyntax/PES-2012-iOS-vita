@@ -193,5 +193,9 @@ void input_poll(void) {
     uint32_t both = SCE_CTRL_SELECT | SCE_CTRL_START;
     if ((b & both) == both && (prev_buttons & both) != both)
         options_open();
+    // L+R: alternar visibilidad de controles virtuales (0% opacidad)
+    uint32_t lr = SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER;
+    if ((b & lr) == lr && (prev_buttons & lr) != lr)
+        options_toggle_hide_controls();
     prev_buttons = b;
 }

@@ -25,14 +25,94 @@
 extern const unsigned char font8x8[];
 extern int port_rotation;
 
-int opt_filter = FILTER_SHARP, opt_msaa = 0, opt_msaa_active = 0, opt_stretch = PORT_STRETCH;
+int opt_filter = FILTER_SHARP, opt_msaa = 0, opt_msaa_active = 0, opt_stretch = PORT_STRETCH, opt_hide_controls = 0;
 static volatile int open_req, active;
 
 static const char *filter_names[] = {"bilinear", "sharp", "pixel"};
 static const char *filter_labels[] = {"BILINEAR (SMOOTH)", "SHARP BILINEAR", "PIXEL (NEAREST)"};
 static const char *rot_labels[] = {"NONE", "LANDSCAPE RIGHT", "LANDSCAPE LEFT"};
 
+// ---------------------------------------------------------------- FPS (contador y límite), igual que HAWX-vita
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
+
+int opt_show_fps = 0, opt_fps_cap = 0;
+
+// Una sola fila del menú: OFF / contador / límite 30 / los dos. En options.txt: show_fps=0|1, fps_cap=0|30.
+static int fps_state(void) { return !!opt_show_fps + (opt_fps_cap ? 2 : 0); }
+static const char *fps_label(void) {
+    static const char *l[] = {"OFF", "COUNTER", "LIMIT 30", "COUNTER + LIMIT 30"};
+    return l[fps_state()];
+}
+static void fps_cycle(int d) {
+    int s = (fps_state() + d + 4) % 4;
+    opt_show_fps = s & 1, opt_fps_cap = s & 2 ? 30 : 0;
+}
+static void fps_load(void) {
+    FILE *f = fopen(OPTIONS_PATH, "r");
+    char line[64];
+    int v;
+    while (f && fgets(line, sizeof(line), f))
+        if (sscanf(line, "show_fps=%d", &v) == 1)
+            opt_show_fps = !!v;
+        else if (sscanf(line, "fps_cap=%d", &v) == 1)
+            opt_fps_cap = v == 30 ? 30 : 0;
+    if (f)
+        fclose(f);
+}
+static void fps_save(FILE *f) { fprintf(f, "show_fps=%d\nfps_cap=%d\n", opt_show_fps, opt_fps_cap); }
+
+// gles_present, justo antes del swap (proyección 0..960 x 0..544, y hacia abajo)
+void options_frame(void) {
+    static uint64_t t0, last;
+    static int frames, shown;
+    static GLuint fps_tex;
+    static uint32_t fps_px[64 * 8];
+    uint64_t now = sceKernelGetProcessTimeWide();
+    frames++;
+    if (!t0)
+        t0 = now;
+    else if (now - t0 >= 1000000) {
+        shown = (int)(frames * 1e6 / (now - t0) + 0.5);
+        frames = 0, t0 = now;
+    }
+    if (opt_show_fps) {
+        char s[16];
+        snprintf(s, sizeof(s), "%d FPS", shown);
+        for (int i = 0; i < 64 * 8; i++)
+            fps_px[i] = 0xA0000000;
+        for (int k = 0, x = 0; s[k] && x + 8 <= 64; k++, x += 8)
+            for (int r = 0; r < 8; r++)
+                for (int col = 0; col < 8; col++)
+                    if (font8x8[(unsigned char)s[k] * 8 + r] & (0x80 >> col))
+                        fps_px[r * 64 + x + col] = 0xFF40FF40;
+        if (!fps_tex) {
+            glGenTextures(1, &fps_tex);
+            glBindTexture(GL_TEXTURE_2D, fps_tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        }
+        glBindTexture(GL_TEXTURE_2D, fps_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, fps_px);
+        static const float xy[] = {4, 4, 132, 4, 4, 20, 132, 20};
+        static const float uv[] = {0, 0, 1, 0, 0, 1, 1, 1};
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glVertexPointer(2, GL_FLOAT, 0, xy);
+        glTexCoordPointer(2, GL_FLOAT, 0, uv);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glDisable(GL_BLEND);
+    }
+    if (opt_fps_cap) {
+        uint64_t frame_us = 1000000 / opt_fps_cap;
+        if (last && now - last < frame_us)
+            sceKernelDelayThread(frame_us - (now - last));
+        last = sceKernelGetProcessTimeWide();
+    }
+}
+
 void options_load(void) {
+    fps_load();
     FILE *f = fopen(OPTIONS_PATH, "r");
     if (f) {
         char line[64], s[16];
@@ -48,23 +128,32 @@ void options_load(void) {
                 port_rotation = v;
             else if (sscanf(line, "stretch=%d", &v) == 1)
                 opt_stretch = !!v;
+            else if (sscanf(line, "hide_controls=%d", &v) == 1)
+                opt_hide_controls = !!v;
         }
         fclose(f);
     }
     if (opt_filter == FILTER_PIXEL && !PORT_2D)
         opt_filter = FILTER_SHARP;
     opt_msaa_active = opt_msaa;
-    l_info("options.txt: filtro %s, MSAA %dx, rotación %d, pantalla completa %d", filter_names[opt_filter], opt_msaa,
-           port_rotation, opt_stretch);
+    l_info("options.txt: filtro %s, MSAA %dx, rotación %d, pantalla completa %d, ocultar controles %d",
+           filter_names[opt_filter], opt_msaa, port_rotation, opt_stretch, opt_hide_controls);
 }
 
 static void options_save(void) {
     FILE *f = fopen(OPTIONS_PATH, "w");
     if (!f)
         return;
-    fprintf(f, "filter=%s\nmsaa=%d\nrotation=%d\nstretch=%d\n", filter_names[opt_filter], opt_msaa, port_rotation,
-            opt_stretch);
+    fprintf(f, "filter=%s\nmsaa=%d\nrotation=%d\nstretch=%d\nhide_controls=%d\n", filter_names[opt_filter], opt_msaa,
+            port_rotation, opt_stretch, opt_hide_controls);
+    fps_save(f);
     fclose(f);
+}
+
+void options_toggle_hide_controls(void) {
+    opt_hide_controls = !opt_hide_controls;
+    options_save();
+    l_info("controles virtuales: %s", opt_hide_controls ? "ocultos (0% opacidad)" : "visibles");
 }
 
 int options_msaa_mode(void) {
@@ -77,9 +166,9 @@ int options_active(void) { return active; }
 
 // ---------------------------------------------------------------- panel
 
-enum { ROW_SIZE, ROW_FILTER, ROW_MSAA, ROW_ROT, ROWS };
+enum { ROW_SIZE, ROW_FILTER, ROW_MSAA, ROW_ROT, ROW_FPS, ROW_HIDE, ROWS };
 #define PW 480
-#define PH 128
+#define PH 160
 static uint32_t px[PW * PH]; // ABGR (GL_RGBA/UNSIGNED_BYTE en little endian)
 static GLuint tex;
 static int cursor;
@@ -105,7 +194,8 @@ static void text(int x, int y, uint32_t c, const char *s) {
 }
 
 static void render(void) {
-    static const char *labels[ROWS] = {"Screen size", "Screen filter", "Anti-aliasing (MSAA)", "Rotation"};
+    static const char *labels[ROWS] = {"Screen size", "Screen filter", "Anti-aliasing (MSAA)", "Rotation",
+                                       "FPS counter / limit", "Virtual controls"};
     char val[48];
     fill(0, PH, C_BG);
     text(16, 8, C_HEAD, "VIDEO OPTIONS");
@@ -121,13 +211,17 @@ static void render(void) {
         else if (r == ROW_MSAA)
             snprintf(val, sizeof(val), "%s%s", opt_msaa == 4 ? "4X" : opt_msaa == 2 ? "2X" : "OFF",
                      opt_msaa != opt_msaa_active ? " (RESTART)" : "");
+        else if (r == ROW_FPS)
+            strcpy(val, fps_label());
+        else if (r == ROW_HIDE)
+            strcpy(val, opt_hide_controls ? "HIDDEN (0% OPACITY)" : "VISIBLE");
         else
             strcpy(val, rot_labels[port_rotation]);
         text(208, y, C_TEXT, val);
     }
-    text(16, 100, C_DIM, "LEFT/RIGHT or X change   O save & close");
-    text(16, 112, C_DIM, opt_msaa != opt_msaa_active ? "MSAA applies after restarting the game"
-                                                    : "MSAA costs GPU time on heavy 3D scenes");
+    text(16, 132, C_DIM, "LEFT/RIGHT or X change   O save & close");
+    text(16, 144, C_DIM, opt_msaa != opt_msaa_active ? "MSAA applies after restarting the game"
+                                                    : "L+R in game toggles virtual controls");
 }
 
 static void change(int row, int d) {
@@ -140,7 +234,11 @@ static void change(int row, int d) {
         static const int v[] = {0, 2, 4};
         int i = opt_msaa / 2; // 0,2,4 -> 0,1,2
         opt_msaa = v[(i + d + 3) % 3];
-    } else
+    } else if (row == ROW_FPS)
+        fps_cycle(d);
+    else if (row == ROW_HIDE)
+        opt_hide_controls = !opt_hide_controls;
+    else
         port_rotation = (port_rotation + d + 3) % 3;
 }
 

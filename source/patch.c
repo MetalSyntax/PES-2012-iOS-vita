@@ -7,10 +7,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "hle.h"
 #include "imports.h"
 #include "log.h"
 #include "macho.h"
 #include "objc.h"
+#include "options.h"
 #include "patch.h"
 
 // zlib (z_stream = 56 bytes en los dos)
@@ -402,6 +404,42 @@ static uint32_t p_IwGxSetSkinBufferSize(uint32_t count, uint32_t a1, uint32_t a2
     return call_guest((void *)skin_size_orig, new_count, a1, a2, a3);
 }
 
+// Ocultar stick y botones virtuales si opt_hide_controls (L+R / SELECT+START) o HIDE_BUTTONS 1 en controls.txt.
+static int hide_virtual_pad;
+static uint32_t pad_elems[4];
+static uintptr_t team_ctrl_orig, stick_render_orig, btn_render_orig;
+static void load_hide_buttons(void) {
+    FILE *f = fopen(DATA_PATH "controls.txt", "r");
+    if (!f)
+        return;
+    char line[96];
+    int v = 0;
+    while (fgets(line, sizeof(line), f))
+        if (line[0] != '#' && sscanf(line, "HIDE_BUTTONS %d", &v) == 1)
+            hide_virtual_pad = (v != 0);
+    fclose(f);
+    if (hide_virtual_pad)
+        l_info("controls.txt: botones virtuales ocultos");
+}
+static uint32_t p_stick_render(uint32_t elem, uint32_t a1, uint32_t a2, uint32_t a3) {
+    if (opt_hide_controls || hide_virtual_pad)
+        return 0;
+    return call_guest((void *)stick_render_orig, elem, a1, a2, a3);
+}
+static uint32_t p_btn_render(uint32_t elem, uint32_t a1, uint32_t a2, uint32_t a3) {
+    if ((opt_hide_controls || hide_virtual_pad) && elem &&
+        (elem == pad_elems[0] || elem == pad_elems[1] || elem == pad_elems[2] || elem == pad_elems[3]))
+        return 0;
+    return call_guest((void *)btn_render_orig, elem, a1, a2, a3);
+}
+static uint32_t p_team_ctrl_touch_update(uint32_t self, uint32_t a1, uint32_t a2, uint32_t a3) {
+    pad_elems[0] = *(uint32_t *)(self + 0x4c);
+    pad_elems[1] = *(uint32_t *)(self + 0x50);
+    pad_elems[2] = *(uint32_t *)(self + 0x58);
+    pad_elems[3] = *(uint32_t *)(self + 0x5c);
+    return call_guest((void *)team_ctrl_orig, self, a1, a2, a3);
+}
+
 void patch_init(void) {
     scratch_size_orig = hook_keep_arm(0xf7314, (void *)p_IwGxSetScratchBufferSize);
     skin_size_orig = hook_keep_arm(0xfb128, (void *)p_IwGxSetSkinBufferSize);
@@ -422,4 +460,9 @@ void patch_init(void) {
     fix_swp();
     disable_sys_stack_switch();
     force_gles1();
+    // Ocultar controles virtuales con L+R, menú SELECT+START o HIDE_BUTTONS 1 en controls.txt
+    load_hide_buttons();
+    team_ctrl_orig = hook_keep_arm(0x197e8c, (void *)p_team_ctrl_touch_update);
+    stick_render_orig = hook_keep_arm(0x145080, (void *)p_stick_render);
+    btn_render_orig = hook_keep_arm(0x16cd7c, (void *)p_btn_render);
 }
