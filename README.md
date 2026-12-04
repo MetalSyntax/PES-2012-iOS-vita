@@ -42,17 +42,17 @@ You need your own legally obtained IPA. No game files are included in this repos
 
 ## 🎮 Status & Playability
 
-**Status: In-game (v0.1.0)**
+**Status: In-game (v0.2.0 beta)**
 
-The game reaches the title screen, the menus and an in-game exhibition match on physical PS Vita hardware. Match play runs at about 30 FPS; the menus still drop frames. Menu music is not confirmed yet. See [`port_progress.md`](port_progress.md) for the console run log.
+An Exhibition match was playable on physical PS Vita hardware in v0.1.0. v0.2.0 is a beta: the game reaches the title screen, menus, and an in-game exhibition match on physical PS Vita hardware at ~30 FPS, with known bugs and visual glitches. See [`port_progress.md`](port_progress.md) for the console run log.
 
 - [x] **Title screen**: first screen reached on console (run #091, confirmed on the console by the maintainer).
 - [x] **Mach-O loader & runtime**: rebase, binds and the Marmalade `s3e` layer run on the console (see `port_progress.md`).
-- [x] **Match peaks**: the spikes in the match were fixed; the cause was 5 falsely rebased words in the `IwGeom` sine table (bone SLERP ×7), now skipped via `tools/rebase_skip.txt`. v0.1.0 match play at a sustained 30 FPS.
-- [x] **Controls**: virtual joystick, Cross, Circle, Square and Start mapped through `controls.txt`; confirmed OK on console.
+- [x] **Match peaks**: the spikes in the match were fixed; the cause was 5 falsely rebased words in the `IwGeom` sine table (bone SLERP ×7), now skipped via `tools/rebase_skip.txt`. Match play runs at ~30 FPS on physical hardware.
+- [x] **Controls**: virtual joystick, Cross, Circle, Square and Start mapped through `controls.txt`; confirmed OK on console (virtual controls can be hidden with `L+R` or from the options menu).
 - [ ] **Menu frame rate**: the selection menus still drop frames; the remaining spikes are in IwGx's ES1 / software path.
 - [ ] **Music**: `AudioFileOpenWithCallbacks` and the `AudioQueueNewOutput` format were unimplemented in the first console runs; current state not recorded.
-- [ ] **Options menu (SELECT + START)**: new, not yet tested on console.
+- [x] **Options menu (SELECT + START)**: verified on console (screen size, filter, MSAA, rotation, FPS counter/limit, hide virtual controls).
 
 ---
 
